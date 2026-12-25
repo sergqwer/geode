@@ -35,18 +35,16 @@ pub struct Params {
     pub accept_language: String,
     pub pageno: u32,
     pub safesearch: u8,
-    pub category: String,
 }
 
 impl Params {
-    pub fn new(locale: &str, category: &str) -> Params {
+    pub fn new(locale: &str) -> Params {
         Params {
             locale: locale.to_string(),
             row: locales::row(locale),
             accept_language: locales::accept_language(locale),
             pageno: 1,
             safesearch: 0,
-            category: category.to_string(),
         }
     }
 
@@ -98,7 +96,7 @@ pub async fn search(engine: &Engine, ctx: &Ctx<'_>, query: &str, p: &Params) -> 
             let resp = ctx.send(name, req, true).await?;
             let (items, vqd) = duckduckgo::response(&resp)?;
             if let Some(vqd) = vqd {
-                ctx.cache.set(name, &duckduckgo::vqd_key(&form_q, ctx.fetch.user_agent()), &vqd, Some(3600));
+                ctx.cache.set(name, &duckduckgo::vqd_key(&form_q), &vqd, Some(3600));
             }
             Ok(items)
         }
@@ -112,7 +110,7 @@ pub async fn search(engine: &Engine, ctx: &Ctx<'_>, query: &str, p: &Params) -> 
         }
         Module::Bing => {
             let resp = ctx.send(name, bing::request(query, p), true).await?;
-            bing::response(&resp)
+            bing::response(&resp, query)
         }
         Module::Mojeek => mojeek::search(ctx, name, query, p).await,
         Module::Startpage => startpage::search(ctx, name, query, p).await,

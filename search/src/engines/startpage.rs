@@ -7,7 +7,7 @@
 use super::{Ctx, Params, js};
 use crate::date::{DateTime, from_unix, parse_day_month_year};
 use crate::html::{attr, html_to_text, parse, sel};
-use crate::http::{EngineError, HttpRequest, HttpResponse, Method};
+use crate::http::{Browser, EngineError, HttpRequest, HttpResponse, Method};
 use crate::results::{Item, MainResult};
 use crate::url::urlencode;
 use crate::util::hex;
@@ -32,6 +32,13 @@ pub async fn search(ctx: &Ctx<'_>, name: &str, query: &str, p: &Params) -> Resul
         }
     }
     response(&resp)
+}
+
+/// A request without HTTP/2: with it Anubis asks for difficulty 6, more than is solved here (upstream c9c5d1b9b).
+fn page(p: &Params, url: impl Into<String>) -> HttpRequest {
+    let mut r = p.request(url);
+    r.browser = Browser::ChromeHttp1;
+    r
 }
 
 pub fn request(query: &str, p: &Params, sc: &str, auth: Option<&str>) -> HttpRequest {
@@ -81,7 +88,7 @@ pub fn request(query: &str, p: &Params, sc: &str, auth: Option<&str>) -> HttpReq
         cookie.push(("search_results_region", region.into()));
     }
     let prefs = cookie.iter().map(|(k, v)| format!("{k}EEE{v}")).collect::<Vec<_>>().join("N1N");
-    let mut req = p.request(SEARCH_URL).header("Origin", BASE_URL).header("Referer", format!("{BASE_URL}/"));
+    let mut req = page(p, SEARCH_URL).header("Origin", BASE_URL).header("Referer", format!("{BASE_URL}/"));
     req.method = Method::Post;
     req.form = form;
     req = req.cookie("preferences", prefs);
@@ -96,7 +103,7 @@ async fn get_sc_code(ctx: &Ctx<'_>, name: &str, p: &Params) -> Result<String, En
     if let Some(sc) = ctx.cache.get(name, "SC_CODE") {
         return Ok(sc);
     }
-    let mut req = p.request(format!("{BASE_URL}/"));
+    let mut req = page(p, format!("{BASE_URL}/"));
     req.follow_redirects = true;
     let mut resp = ctx.send(name, req.clone(), false).await?;
     if resp.text.contains("id=\"anubis_challenge\"") {
@@ -156,7 +163,7 @@ async fn solve_anubis(ctx: &Ctx<'_>, name: &str, p: &Params, resp: &HttpResponse
         ("redir", resp.url.clone()),
         ("elapsedTime", "1".into()),
     ];
-    let mut req = p.request(format!("{BASE_URL}/.within.website/x/cmd/anubis/api/pass-challenge?{}", urlencode(&args)));
+    let mut req = page(p, format!("{BASE_URL}/.within.website/x/cmd/anubis/api/pass-challenge?{}", urlencode(&args)));
     req.cookies = resp.cookies.clone();
     let pass = ctx.send(name, req, false).await?;
     let auth = pass
@@ -198,17 +205,17 @@ fn parse_published_date(content: &str) -> (String, Option<DateTime>) {
         && words[2] == "ago"
     {
         let days: i64 = words[0].parse().unwrap_or(0);
-        let now =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        return (rest, Some(from_unix(now - days * 86400)));
+        return (rest, Some(from_unix(crate::util::unix_now() as i64 - days * 86400)));
     }
     (content.to_string(), None)
 }
 
 pub fn response(resp: &HttpResponse) -> Result<Vec<Item>, EngineError> {
     let raw = format!("{{{}}}}}", extr(&resp.text, "React.createElement(UIStartpage.AppSerpWeb, {", "}})"));
-    if resp.header("location").is_some_and(|l| l.starts_with("https://www.startpage.com/sp/captcha")) {
-        return Err(EngineError::captcha("CAPTCHA", None));
+    // (upstream: only one to /sp/captcha; where to, without what stands behind the '?')
+    if (300..400).contains(&resp.status) {
+        let to = resp.header("location").unwrap_or("").split('?').next().unwrap_or("");
+        return Err(EngineError::captcha(format!("sent to {to}"), None));
     }
     let v: serde_json::Value =
         serde_json::from_str(&raw).map_err(|e| EngineError::Parse(format!("JSONDecodeError: {e}")))?;

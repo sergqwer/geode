@@ -12,6 +12,9 @@ use crate::url::quote;
 pub fn request(query: &str, p: &Params) -> Option<HttpRequest> {
     let name = query.split_whitespace().next().unwrap_or("");
     // an empty name would ask for /pypi//json
+    if name.is_empty() {
+        return None;
+    }
     Some(p.request(format!("https://pypi.org/pypi/{}/json", quote(name, ""))))
 }
 

@@ -2,6 +2,10 @@
 //! searx/engines/brave.py (category "search"): Brave's results page carries its data as a JavaScript literal in a
 //! SvelteKit `data: [...]` array, partly as immediately invoked functions whose arguments fill the object; it is
 //! made JSON (searx.utils' JS helpers, src/js.rs) and read. Country and UI language go in cookies.
+//!
+//! Since 12-2026 Brave hides most results' addresses from anything but its own page in a browser: `url` is then
+//! `/go/v1/<token>`, which answers 404 to a plain request, and only the page's script gets the target for it. Such a
+//! result has no address we could give: it is left out, and a page of nothing else is the engine's failure.
 
 use super::{Params, js};
 use crate::date::parse_iso;
@@ -167,7 +171,12 @@ pub fn response(resp: &HttpResponse) -> Result<Vec<Item>, EngineError> {
         .ok_or_else(|| EngineError::Response("Unexpected Brave JSON structure for category 'search'".into()))?;
     let results =
         web.get("results").and_then(Value::as_array).ok_or_else(|| EngineError::Parse("KeyError: 'results'".into()))?;
+    let mut hidden = 0;
     for r in results {
+        if js(r, "url").starts_with('/') {
+            hidden += 1;
+            continue;
+        }
         // parse_search_result
         let mut m = MainResult::new(js(r, "url"), js(r, "title"), html_to_text(&js(r, "description")));
         m.published = published(r, "page_age");
@@ -187,6 +196,9 @@ pub fn response(resp: &HttpResponse) -> Result<Vec<Item>, EngineError> {
             m.thumbnail = r.get("thumbnail").map(|t| js(t, "src")).unwrap_or_default();
             items.push(Item::Main(m));
         }
+    }
+    if hidden > 0 && items.is_empty() {
+        return Err(EngineError::Response(format!("Brave hid the addresses of all its {hidden} results")));
     }
     if let Some(rq) = body.get("query").and_then(|q| q.get("related_queries")).and_then(Value::as_array) {
         for x in rq {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! searx/engines/bing.py: Bing's results page. The market (language-country) goes in setlang / cc; Bing's
+//! searx/engines/bing.py: Bing's results page. Bing's
 //! tracking links (/ck/a?...&u=a1<base64>) are unwrapped to the page they lead to. Bing serves Chrome on Android
 //! its mobile markup, where the title's link wraps the <h2> instead of sitting in it: both are read.
 
@@ -13,23 +13,51 @@ use scraper::{ElementRef, Node};
 
 const BASE_URL: &str = "https://www.bing.com";
 
+/// The query alone; the language and the market are Accept-Language's. Neither adlt=off nor setlang / cc, as searx sends
+/// them: to a visitor without cookies Bing then answers with nothing, or with what fits one word of the query (12-2026,
+/// "how far is the moon from earth" -> Far Manager; the same query without them: the distance to the moon).
 pub fn request(query: &str, p: &Params) -> HttpRequest {
-    let region = p.row.str("bi");
-    let adlt = match p.safesearch {
-        2 => "strict",
-        1 => "moderate",
-        _ => "off",
-    };
-    let mut args = vec![("q", query.to_string()), ("adlt", adlt.to_string())];
-    if !region.is_empty() && region != "clear" {
-        let (lang, cc) = region.split_once('-').unwrap_or((region, ""));
-        args.push(("setlang", lang.to_string()));
-        if !cc.is_empty() && !["us", "cn", "ru"].contains(&cc) {
-            args.push(("cc", cc.to_string())); // bing just sends junk for these
-        }
+    let mut args = vec![("q", query.to_string())];
+    match p.safesearch {
+        2 => args.push(("adlt", "strict".to_string())),
+        1 => args.push(("adlt", "moderate".to_string())),
+        _ => {}
     }
     p.request(format!("{BASE_URL}/search?{}", urlencode(&args)))
 }
+
+/// The page Bing gives a visitor it takes for a program: every result fits one word of the query, all of them the same one.
+/// Words of three letters and more by their first five; fewer than two such words in the query: not judged.
+fn of_one_word(query: &str, items: &[Item]) -> bool {
+    let stems = |s: &str| -> std::collections::BTreeSet<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 2 && !COMMON.contains(w))
+            .map(|w| w.chars().take(5).collect())
+            .collect()
+    };
+    let asked = stems(query);
+    if asked.len() < 2 || items.len() < 3 {
+        return false;
+    }
+    let mut same: Option<String> = None;
+    for item in items {
+        let Item::Main(r) = item else { continue };
+        let found = stems(&format!("{} {} {}", r.title, r.content, r.url));
+        let mut hit = asked.intersection(&found);
+        let (Some(w), None) = (hit.next(), hit.next()) else { return false };
+        if same.get_or_insert_with(|| w.clone()) != w {
+            return false;
+        }
+    }
+    true
+}
+
+/// Words a page has whatever it is of.
+const COMMON: &[&str] = &[
+    "the", "and", "for", "are", "was", "were", "did", "does", "has", "have", "had", "how", "who", "what", "when", "where", "which", "why",
+    "with", "from", "this", "that", "you", "your", "can", "com", "www", "org", "https",
+];
 
 /// The text of an element, the icons Bing puts in a snippet (span.algoSlug_icon) left out.
 fn text_without_icons(el: ElementRef) -> String {
@@ -62,7 +90,7 @@ pub fn unwrap_url(href: &str) -> String {
     href.to_string()
 }
 
-pub fn response(resp: &HttpResponse) -> Result<Vec<Item>, EngineError> {
+pub fn response(resp: &HttpResponse, query: &str) -> Result<Vec<Item>, EngineError> {
     let doc = parse(&resp.text);
     let mut items = Vec::new();
     for item in doc.select(&sel("ol#b_results > li[class*=\"b_algo\"]")) {
@@ -79,6 +107,9 @@ pub fn response(resp: &HttpResponse) -> Result<Vec<Item>, EngineError> {
         }
         let content: String = item.select(&sel("p")).map(text_without_icons).collect::<String>().trim().to_string();
         items.push(Item::Main(MainResult::new(unwrap_url(&href), title, content)));
+    }
+    if of_one_word(query, &items) {
+        return Err(EngineError::Response("results for one word of the query".into()));
     }
     Ok(items)
 }

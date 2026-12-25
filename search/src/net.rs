@@ -1,32 +1,36 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The network (searx/network): one client for the whole search — Chrome 149 on Android's TLS ClientHello,
 //! HTTP/2 settings, header order, User-Agent and client hints (wreq with wreq-util's emulation), connections
-//! reused across engines — and the cookies a response sets kept for the rest of the search (by host).
+//! reused across engines (DuckDuckGo: Firefox on Android, as upstream asks it) — and the cookies a response sets kept for the rest of the search (by host).
 
-use crate::http::{BoxFuture, EngineError, Fetch, HttpRequest, HttpResponse, Method};
+use crate::http::{BoxFuture, Browser, EngineError, Fetch, HttpRequest, HttpResponse, Method};
 use crate::url::{urlencode, urlparse};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::time::Duration;
 use wreq::redirect::Policy;
 use wreq_util::{Emulation, Platform, Profile};
 
-/// The User-Agent wreq-util's Chrome149 / Android emulation sends (checked from the phone against a
-/// fingerprinting service); DuckDuckGo's tokens are keyed by it.
-pub const USER_AGENT: &str =
-    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36";
-
 pub struct Net {
     client: wreq::Client,
+    /// The others, made when a request asks for them (DuckDuckGo; Startpage)
+    firefox: OnceCell<wreq::Client>,
+    http1: OnceCell<wreq::Client>,
     /// (domain, name, value): a response's cookies, sent again to that domain and its subdomains
     jar: RefCell<Vec<(String, String, String)>>,
     timeout: Duration,
 }
 
+/// A browser on Android: its TLS ClientHello, HTTP/2 settings, header order, User-Agent.
+fn client(profile: Profile, http1: bool) -> wreq::Result<wreq::Client> {
+    let b = wreq::Client::builder()
+        .emulation(Emulation::builder().profile(profile).platform(Platform::Android).build());
+    if http1 { b.http1_only().build() } else { b.build() }
+}
+
 impl Net {
     pub fn new(timeout: Duration) -> Result<Net, String> {
-        let emulation = Emulation::builder().profile(Profile::Chrome149).platform(Platform::Android).build();
-        let client = wreq::Client::builder().emulation(emulation).build().map_err(|e| e.to_string())?;
-        Ok(Net { client, jar: RefCell::new(Vec::new()), timeout })
+        let client = client(Profile::Chrome149, false).map_err(|e| e.to_string())?;
+        Ok(Net { client, firefox: OnceCell::new(), http1: OnceCell::new(), jar: RefCell::new(Vec::new()), timeout })
     }
 
     fn cookies_for(&self, host: &str, own: &[(String, String)]) -> Vec<(String, String)> {
@@ -43,9 +47,22 @@ impl Net {
 
     async fn send(&self, req: HttpRequest) -> Result<HttpResponse, EngineError> {
         let host = urlparse(&req.url).hostname();
+        let (cell, profile) = match req.browser {
+            Browser::Chrome => (None, Profile::Chrome149),
+            Browser::ChromeHttp1 => (Some(&self.http1), Profile::Chrome149),
+            Browser::Firefox => (Some(&self.firefox), Profile::Firefox151),
+        };
+        let client = match cell.map(|c| (c, c.get())) {
+            None => &self.client,
+            Some((_, Some(c))) => c,
+            Some((cell, None)) => {
+                let c = client(profile, req.browser == Browser::ChromeHttp1).map_err(net_error)?;
+                cell.get_or_init(|| c)
+            }
+        };
         let mut b = match req.method {
-            Method::Get => self.client.get(&req.url),
-            Method::Post => self.client.post(&req.url),
+            Method::Get => client.get(&req.url),
+            Method::Post => client.post(&req.url),
         };
         b = b.redirect(if req.follow_redirects { Policy::limited(10) } else { Policy::none() }).timeout(self.timeout);
         for (k, v) in &req.headers {
@@ -114,9 +131,5 @@ fn net_error(e: wreq::Error) -> EngineError {
 impl Fetch for Net {
     fn fetch(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, EngineError>> {
         Box::pin(self.send(req))
-    }
-
-    fn user_agent(&self) -> &str {
-        USER_AGENT
     }
 }

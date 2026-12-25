@@ -540,11 +540,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "geode-common"
+version = "0.1.0"
+
+[[package]]
 name = "geode-search"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "futures-util",
+ "geode-common",
  "roxmltree",
  "scraper",
  "serde",

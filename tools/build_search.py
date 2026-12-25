@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 
+import build_paths
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CRATE = ROOT / "search"
 TARGET_DIR = pathlib.Path(os.environ.get("GEODE_SEARCH_TARGET", r"D:\gst"))
@@ -21,7 +23,8 @@ OUT = ROOT / "android" / "app" / "src" / "main" / "jniLibs" / "arm64-v8a" / "lib
 
 def main() -> None:
     env = dict(os.environ, CARGO_TARGET_DIR=str(TARGET_DIR))
-    r = subprocess.run(["cargo", "build", "--release", "--target", "aarch64-linux-android"], cwd=CRATE, env=env)
+    r = subprocess.run(["cargo", "build", "--release", "--target", "aarch64-linux-android",
+                        *build_paths.cargo_args("aarch64-linux-android", TARGET_DIR)], cwd=CRATE, env=env)
     if r.returncode != 0:
         sys.exit(r.returncode)
     built = TARGET_DIR / "aarch64-linux-android" / "release" / "geode-search"

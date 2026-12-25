@@ -2,6 +2,17 @@
 //! Small helpers SearXNG takes from Python's standard library: base64, hex, str.title / str.islower, and the
 //! result text rules of searx.result_types._base (whitespace and length).
 
+/// Now, in seconds since 1970 (UTC).
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A content type's `charset` parameter (its name case-insensitive, as HTTP parameter names are), unquoted.
+pub fn charset_param(param: &str) -> Option<String> {
+    let (name, value) = param.split_once('=')?;
+    name.trim().eq_ignore_ascii_case("charset").then(|| value.trim().trim_matches('"').to_string())
+}
+
 /// Python's str.strip() / str.split(): Unicode whitespace.
 pub fn squeeze(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -109,16 +120,9 @@ pub fn b64decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
-}
+// lowercase hex and its inverse: the shared crate (common/). unhex is the strict one: hex digits only, so "+a"
+// (which u8::from_str_radix took as 0x0a) is now None here too
+pub use geode_common::{hex, unhex};
 
 fn is_cased(c: char) -> bool {
     c.is_lowercase() || c.is_uppercase()
@@ -147,6 +151,14 @@ pub fn py_title(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charset_name_any_case() {
+        assert_eq!(charset_param(" charset=UTF-8").as_deref(), Some("UTF-8"));
+        assert_eq!(charset_param(" Charset=\"windows-1251\"").as_deref(), Some("windows-1251"));
+        assert_eq!(charset_param("CHARSET = koi8-r").as_deref(), Some("koi8-r"));
+        assert_eq!(charset_param(" boundary=x"), None);
+    }
 
     #[test]
     fn text_fields() {

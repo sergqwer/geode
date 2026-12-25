@@ -1,0 +1,12 @@
+[package]
+name = "geode-common"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR AGPL-3.0-or-later"
+description = "The small std-only parts Geode's Rust crates share: SHA-256, HMAC-SHA256, hex, PBKDF2, civil-from-days"
+publish = false
+
+# std only, no dependencies: the site's testers service is std-only by design (docs/public-board.md), and the agent
+# and the search build for the phone with these same few lines
+[lib]
+doctest = false

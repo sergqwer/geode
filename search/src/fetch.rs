@@ -126,7 +126,7 @@ pub async fn fetch(input: &str) -> Result<String, String> {
         }
         let charset = content_type
             .as_deref()
-            .and_then(|ct| ct.split(';').skip(1).find_map(|p| p.trim().strip_prefix("charset=").map(|c| c.trim_matches('"').to_string())));
+            .and_then(|ct| ct.split(';').skip(1).find_map(crate::util::charset_param));
         let encoding = match charset {
             Some(c) => encoding_rs::Encoding::for_label(c.as_bytes()).ok_or_else(|| format!("unsupported charset \"{c}\""))?,
             None => encoding_rs::UTF_8,

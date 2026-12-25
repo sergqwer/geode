@@ -100,17 +100,21 @@ pub async fn run(opts: Options, fetch: &dyn crate::http::Fetch) -> Outcome {
     let ctx = Ctx::new(fetch, &cache, opts.dump.clone());
     let mut rc = ResultContainer::new();
 
-    // _get_requests: the suspended engines are reported, the others asked; the timeout
+    // _get_requests: the suspended engines are reported as suspended, the others asked (all of them when every
+    // one is suspended: Cache::to_ask); the timeout
+    let names: Vec<&str> = refs.iter().map(|r| r.name).collect();
+    let (ask, left_out) = cache.to_ask(&names);
+    for (name, s) in &left_out {
+        rc.add_unresponsive(name, &format!("suspended after {}", s.reason), true);
+    }
     let mut asked = Vec::new();
     let mut default_timeout: f64 = 0.0;
-    for r in &refs {
-        let engine = settings::engine(r.name).expect("selected engines exist");
-        if let Some(s) = cache.suspended(r.name) {
-            rc.add_unresponsive(r.name, &s.reason, true);
-            continue;
-        }
+    for r in refs.iter().filter(|r| ask.contains(&r.name)) {
+        // (never None: every ref's name came from settings::engine - select() here, bang() in query.rs; the refs'
+        // fields are SearXNG's EngineRef, a name, which the query parser's parity tests build as such)
+        let Some(engine) = settings::engine(r.name) else { continue };
         default_timeout = default_timeout.max(engine.timeout);
-        asked.push((engine, Params::new(&lang, &r.category)));
+        asked.push((engine, Params::new(&lang)));
     }
     let actual_timeout = match raw.timeout_limit {
         None => default_timeout.min(MAX_REQUEST_TIMEOUT),
@@ -172,7 +176,7 @@ pub async fn run(opts: Options, fetch: &dyn crate::http::Fetch) -> Outcome {
 fn record_error(rc: &mut ResultContainer, cache: &Cache, engine: &str, e: &EngineError) {
     let reason = e.reason();
     rc.add_unresponsive(engine, &reason, false);
-    if let Some(secs) = e.suspend_seconds() {
+    if let Some(secs) = e.suspend_seconds(cache.continuous_errors(engine) + 1) {
         cache.suspend(engine, secs, &reason);
     }
 }

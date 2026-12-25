@@ -61,7 +61,9 @@ fn num(s: &str) -> Option<u32> {
 /// fraction, optional Z / ±HH:MM / ±HHMM.
 pub fn parse_iso(s: &str) -> Option<DateTime> {
     let s = s.trim();
-    if s.len() < 10 {
+    // the date is ten ASCII bytes; anything else (a localized "2 дні тому" from Brave) is not ISO and must not be
+    // cut inside a character
+    if s.len() < 10 || !s.as_bytes()[..10].is_ascii() {
         return None;
     }
     let (date, rest) = s.split_at(10);
@@ -88,7 +90,7 @@ pub fn parse_iso(s: &str) -> Option<DateTime> {
             let (h, m) = if let Some((h, m)) = z.split_once(':') {
                 (num(h)?, num(m)?)
             } else if z.len() == 4 {
-                (num(&z[..2])?, num(&z[2..])?)
+                (num(z.get(..2)?)?, num(z.get(2..)?)?)
             } else {
                 (num(z)?, 0)
             };
@@ -135,28 +137,12 @@ pub fn parse_day_month_year(s: &str) -> Option<DateTime> {
     d.valid().then_some(d)
 }
 
-/// Now, in UTC, as a naive datetime (datetime.now() on a phone whose clock is UTC).
-pub fn now() -> DateTime {
-    let secs =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    from_unix(secs)
-}
-
 pub fn from_unix(secs: i64) -> DateTime {
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);
-    // civil from days (Howard Hinnant)
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let (y, m, d) = geode_common::civil_from_days(days); // the shared civil from days (Howard Hinnant)
     DateTime {
-        year: (if m <= 2 { y + 1 } else { y }) as i32,
+        year: y,
         month: m,
         day: d,
         hour: (rem / 3600) as u32,
@@ -179,6 +165,18 @@ mod tests {
         assert_eq!(parse_iso("2023-01-02T03:04:05-0800").unwrap().isoformat(), "2023-01-02T03:04:05-08:00");
         assert_eq!(parse_iso("2023-01-02").unwrap().isoformat(), "2023-01-02T00:00:00");
         assert_eq!(parse_iso("2023-01-02T03:04:05.5").unwrap().micro, 500000);
+        // localized ages and non-ASCII text: None, never a cut inside a character
+        for s in [
+            "GTA VI новини",
+            "2 дні тому",
+            "20 хвилин",
+            "2023-01-02T03:04:05+€€",
+            "2023-01-02T03:04+аб",
+            "2023-01-02T03:04+€a",
+            "дата",
+        ] {
+            assert!(parse_iso(s).is_none(), "{s}");
+        }
         assert!(parse_iso("2023-02-30T00:00:00").is_none());
         assert!(parse_iso("yesterday").is_none());
     }

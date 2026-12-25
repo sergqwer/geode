@@ -14,6 +14,16 @@ pub enum Method {
     Post,
 }
 
+/// Whom a request is sent as (upstream's `impersonate` and `enable_http2`), all of them on Android.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Browser {
+    #[default]
+    Chrome,
+    /// Chrome without HTTP/2
+    ChromeHttp1,
+    Firefox,
+}
+
 #[derive(Clone, Debug)]
 pub struct HttpRequest {
     pub method: Method,
@@ -27,6 +37,7 @@ pub struct HttpRequest {
     /// the engines' own requests do not follow redirects (default_request_params: allow_redirects False);
     /// searx.network.get does
     pub follow_redirects: bool,
+    pub browser: Browser,
 }
 
 impl HttpRequest {
@@ -39,6 +50,7 @@ impl HttpRequest {
             form: vec![],
             body: None,
             follow_redirects: false,
+            browser: Browser::Chrome,
         }
     }
 
@@ -136,17 +148,18 @@ impl EngineError {
         }
     }
 
-    /// OnlineProcessor.search / handle_exception: how long the engine is suspended after this error (None: not).
-    /// The access-denied family carries its time (its setting's default when not given); a network error or an
-    /// HTTP error suspends for min(ban_time_on_fail, max_ban_time_on_fail); an exception in the engine's own code
-    /// does not suspend.
-    pub fn suspend_seconds(&self) -> Option<u64> {
+    /// OnlineProcessor.search / handle_exception: how long the engine is suspended after this error (None: not),
+    /// `errors` the engine's errors in a row including this one. The access-denied family carries its time (its
+    /// setting's default when not given); an HTTP error suspends for min(ban_time_on_fail * errors,
+    /// max_ban_time_on_fail); a failed connection or a timeout does not suspend (the phone's network, not the
+    /// engine: see BAN_TIME_ON_FAIL), nor does an exception in the engine's own code.
+    pub fn suspend_seconds(&self, errors: u32) -> Option<u64> {
         match self {
             EngineError::Captcha { suspend, .. } => Some(suspend.unwrap_or(SUSPEND_CAPTCHA)),
             EngineError::AccessDenied { suspend, .. } => Some(suspend.unwrap_or(SUSPEND_ACCESS_DENIED)),
             EngineError::TooManyRequests => Some(SUSPEND_TOO_MANY_REQUESTS),
-            EngineError::Network(_) | EngineError::Http(_) => Some(BAN_TIME_ON_FAIL.min(MAX_BAN_TIME_ON_FAIL)),
-            EngineError::Api(_) | EngineError::Response(_) | EngineError::Parse(_) => None,
+            EngineError::Http(_) => Some((BAN_TIME_ON_FAIL * u64::from(errors.max(1))).min(MAX_BAN_TIME_ON_FAIL)),
+            EngineError::Network(_) | EngineError::Api(_) | EngineError::Response(_) | EngineError::Parse(_) => None,
         }
     }
 
@@ -197,8 +210,6 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// The network as engines see it.
 pub trait Fetch {
     fn fetch(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, EngineError>>;
-    /// The browser's User-Agent the requests carry (DuckDuckGo keys its vqd tokens by it).
-    fn user_agent(&self) -> &str;
 }
 
 #[cfg(test)]
@@ -213,17 +224,20 @@ mod tests {
     fn status_mapping() {
         assert!(raise_for_httperror(&resp(200, "")).is_ok());
         assert!(raise_for_httperror(&resp(302, "")).is_ok());
-        assert_eq!(raise_for_httperror(&resp(403, "")).unwrap_err().suspend_seconds(), Some(86400));
+        assert_eq!(raise_for_httperror(&resp(403, "")).unwrap_err().suspend_seconds(1), Some(86400));
         assert_eq!(raise_for_httperror(&resp(429, "")).unwrap_err(), EngineError::TooManyRequests);
         assert_eq!(raise_for_httperror(&resp(500, "")).unwrap_err(), EngineError::Http(500));
         assert_eq!(
-            raise_for_httperror(&resp(503, "x \"https://www.google.com/recaptcha/ y")).unwrap_err().suspend_seconds(),
+            raise_for_httperror(&resp(503, "x \"https://www.google.com/recaptcha/ y")).unwrap_err().suspend_seconds(1),
             Some(604800)
         );
         let mut cf = resp(403, "<span class=\"cf-error-code\">1020</span>");
         cf.headers.push(("server".into(), "cloudflare".into()));
         assert_eq!(raise_for_httperror(&cf).unwrap_err().reason(), "SearxEngineAccessDeniedException");
-        assert_eq!(EngineError::Network("ConnectionError".into()).suspend_seconds(), Some(5));
-        assert_eq!(EngineError::Parse("x".into()).suspend_seconds(), None);
+        assert_eq!(EngineError::Network("ConnectionError".into()).suspend_seconds(1), None);
+        assert_eq!(EngineError::Network("Timeout".into()).suspend_seconds(3), None);
+        assert_eq!(EngineError::Http(500).suspend_seconds(1), Some(5));
+        assert_eq!(EngineError::Http(500).suspend_seconds(100), Some(120));
+        assert_eq!(EngineError::Parse("x".into()).suspend_seconds(1), None);
     }
 }

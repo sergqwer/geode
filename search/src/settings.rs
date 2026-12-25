@@ -36,12 +36,16 @@ pub struct Engine {
 pub const REQUEST_TIMEOUT: f64 = 3.0;
 /// outgoing.max_request_timeout
 pub const MAX_REQUEST_TIMEOUT: f64 = 6.0;
-/// search.ban_time_on_fail / search.max_ban_time_on_fail: the suspension after a network error
+/// search.ban_time_on_fail / search.max_ban_time_on_fail: the suspension after an HTTP error, times the engine's
+/// errors in a row. A failed connection or a timeout suspends nothing here: on a phone it is the phone's network
+/// (just woken, a Wi-Fi switch), not the engine refusing it, and the next search should ask again.
 pub const BAN_TIME_ON_FAIL: u64 = 5;
 pub const MAX_BAN_TIME_ON_FAIL: u64 = 120;
 /// search.suspended_times (settings_defaults.py)
 pub const SUSPEND_ACCESS_DENIED: u64 = 86400;
 pub const SUSPEND_CAPTCHA: u64 = 86400;
+/// DuckDuckGo's own: asked at once again, it answered 41 searches in a row with a captcha (the Redmi, 2026-12-25).
+pub const SUSPEND_DDG_CAPTCHA: u64 = 120;
 pub const SUSPEND_TOO_MANY_REQUESTS: u64 = 3600;
 pub const SUSPEND_CF_CAPTCHA: u64 = 1296000;
 pub const SUSPEND_CF_ACCESS_DENIED: u64 = 86400;
@@ -70,8 +74,8 @@ pub static ENGINES: &[Engine] = &[
         timeout: REQUEST_TIMEOUT,
         weight: 1.0,
     },
-    // by bang only (!go !bi !sp): Google answers scripts with 403 / captchas on many addresses, Bing's ranking
-    // dilutes the merged list, Startpage puts a proof-of-work wall (Anubis) in front of its results
+    // by bang only (!go !sp): Google answers scripts with 403 / captchas on many addresses, Startpage puts a
+    // proof-of-work wall (Anubis) in front of its results
     Engine {
         name: "google",
         module: Module::Google,
@@ -86,7 +90,8 @@ pub static ENGINES: &[Engine] = &[
         module: Module::Bing,
         shortcut: "bi",
         categories: &["general", "web"],
-        disabled: true,
+        // asked by default since 0.10.12: it answers phones (about 400 ms), where Mojeek's 403s every one
+        disabled: false,
         timeout: REQUEST_TIMEOUT,
         weight: 1.0,
     },
@@ -99,12 +104,13 @@ pub static ENGINES: &[Engine] = &[
         timeout: REQUEST_TIMEOUT,
         weight: 1.0,
     },
+    // by bang only (!mjk): it answers phones' addresses with 403 (seen from the Redmi and the RedMagic, 2026-11-22)
     Engine {
         name: "mojeek",
         module: Module::Mojeek,
         shortcut: "mjk",
         categories: &["general", "web"],
-        disabled: false,
+        disabled: true,
         timeout: REQUEST_TIMEOUT,
         weight: 1.0,
     },
@@ -183,6 +189,12 @@ mod tests {
         for e in ENGINES {
             assert!(e.categories.iter().any(|c| TABS.contains(c) || *c == "other"), "{}", e.name);
         }
+    }
+
+    #[test]
+    fn the_default_engines() {
+        let general: Vec<_> = category("general").into_iter().filter(|e| !e.disabled).map(|e| e.name).collect();
+        assert_eq!(general, ["duckduckgo", "brave", "bing", "wikipedia"]);
     }
 
     #[test]

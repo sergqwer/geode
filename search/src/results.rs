@@ -71,7 +71,6 @@ pub enum Item {
     Answer { answer: String, url: Option<String> },
     Infobox(Infobox),
     Suggestion(String),
-    Correction(String),
 }
 
 #[derive(Clone, Debug)]
@@ -93,10 +92,8 @@ pub struct ResultContainer {
     index: HashMap<String, usize>,
     pub infoboxes: Vec<Infobox>,
     pub suggestions: Vec<String>,
-    pub corrections: Vec<String>,
     pub answers: Vec<Answer>,
     pub unresponsive: Vec<Unresponsive>,
-    pub timings: Vec<(String, f64)>,
     closed: bool,
 }
 
@@ -123,6 +120,9 @@ impl ResultContainer {
                     }
                     r.engine = engine;
                     normalize(&mut r);
+                    if r.parsed.netloc.is_empty() {
+                        continue; // no host: an address of the engine's own site, nobody could open it
+                    }
                     main_count += 1;
                     self.merge_main(r, main_count);
                 }
@@ -145,11 +145,6 @@ impl ResultContainer {
                 Item::Suggestion(s) => {
                     if !self.suggestions.contains(&s) {
                         self.suggestions.push(s);
-                    }
-                }
-                Item::Correction(s) => {
-                    if !self.corrections.contains(&s) {
-                        self.corrections.push(s);
                     }
                 }
             }

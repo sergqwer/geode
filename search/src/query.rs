@@ -143,36 +143,52 @@ impl RawTextQuery {
 }
 
 /// A query's script tells its language well enough for an engine's region (DuckDuckGo answers "all regions" with a
-/// captcha); Latin text says nothing, so it goes by the phone's language (`phone`, from $GEODE_SEARCH_LANG) or en.
+/// captcha): the phone's own language (`phone`, from $GEODE_SEARCH_LANG) when it is written in that script - Cyrillic
+/// letters on a Ukrainian phone are no Russian, a query of kanji alone on a Japanese one no Chinese - else the
+/// script's most spoken one. Latin text says nothing, so it goes by the phone's language, or en.
 pub fn guess_lang(query: &str, phone: Option<&str>) -> String {
-    const SCRIPTS: &[(u32, u32, &str)] = &[
-        (0x0400, 0x04FF, "ru"),
-        (0x0370, 0x03FF, "el"),
-        (0x0590, 0x05FF, "he"),
-        (0x0600, 0x06FF, "ar"),
-        (0x0900, 0x097F, "hi"),
-        (0x0E00, 0x0E7F, "th"),
-        (0x3040, 0x30FF, "ja"),
-        (0xAC00, 0xD7AF, "ko"),
-        (0x4E00, 0x9FFF, "zh"),
+    // (the codes Java still gives for two languages)
+    let phone = match phone.unwrap_or("") {
+        "in" => "id",
+        "iw" => "he",
+        p => p,
+    };
+    /// first, last, the language it is taken for, the other languages written in it
+    const SCRIPTS: &[(u32, u32, &str, &[&str])] = &[
+        (0x0400, 0x04FF, "ru", &["uk", "be", "bg", "sr", "mk", "kk", "ky", "mn", "tg"]),
+        (0x0370, 0x03FF, "el", &[]),
+        (0x0590, 0x05FF, "he", &["yi"]),
+        (0x0600, 0x06FF, "ar", &["fa", "ur", "ps", "ug"]),
+        (0x0900, 0x097F, "hi", &["mr", "ne"]),
+        (0x0E00, 0x0E7F, "th", &[]),
+        (0xAC00, 0xD7AF, "ko", &[]),
+        (0x4E00, 0x9FFF, "zh", &["ja"]),
     ];
-    if query.chars().any(|c| "іїєґІЇЄҐ".contains(c)) {
+    if query.chars().any(|c| "іїєґІЇЄҐ".contains(c)) && !matches!(phone, "be" | "kk") {
         return "uk".into();
+    }
+    // letters Ukrainian does not have
+    if phone == "uk" && query.chars().any(|c| "ыэъёЫЭЪЁ".contains(c)) {
+        return "ru".into();
+    }
+    // kana anywhere: Japanese, whose words mostly begin with a kanji
+    if query.chars().any(|c| ('\u{3040}'..='\u{30FF}').contains(&c)) {
+        return "ja".into();
     }
     for c in query.chars() {
         let o = c as u32;
-        if let Some((_, _, l)) = SCRIPTS.iter().find(|(lo, hi, _)| (*lo..=*hi).contains(&o)) {
-            return (*l).into();
+        if let Some((_, _, l, others)) = SCRIPTS.iter().find(|(lo, hi, ..)| (*lo..=*hi).contains(&o)) {
+            return if others.contains(&phone) { phone.into() } else { (*l).into() };
         }
     }
-    phone.filter(|p| !p.is_empty()).unwrap_or("en").to_string()
+    if phone.is_empty() { "en".into() } else { phone.to_string() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const DISABLED: &[&str] = &["google", "bing", "startpage"];
+    const DISABLED: &[&str] = &["google", "startpage", "mojeek"];
 
     #[test]
     fn plain_query() {
@@ -198,7 +214,7 @@ mod tests {
     fn category_bang_leaves_disabled_out() {
         let q = RawTextQuery::parse("!general x", DISABLED);
         let names: Vec<_> = q.enginerefs.iter().map(|r| r.name).collect();
-        assert_eq!(names, ["duckduckgo", "brave", "mojeek", "wikipedia"]);
+        assert_eq!(names, ["duckduckgo", "brave", "bing", "wikipedia"]);
         let q = RawTextQuery::parse("!it pandas", DISABLED);
         let names: Vec<_> = q.enginerefs.iter().map(|r| r.name).collect();
         assert_eq!(names, ["github", "stackoverflow"]);
@@ -247,5 +263,22 @@ mod tests {
         assert_eq!(guess_lang("テスト", None), "ja");
         assert_eq!(guess_lang("python asyncio", None), "en");
         assert_eq!(guess_lang("python asyncio", Some("de")), "de");
+    }
+
+    #[test]
+    fn the_phones_language_decides_within_a_script() {
+        assert_eq!(guess_lang("погода", Some("uk")), "uk");
+        assert_eq!(guess_lang("рецепты сырников", Some("uk")), "ru");
+        assert_eq!(guess_lang("погода", Some("bg")), "bg");
+        assert_eq!(guess_lang("погода", Some("de")), "ru");
+        assert_eq!(guess_lang("надвор'е ў Мінску", Some("be")), "be");
+        assert_eq!(guess_lang("東京 天気", Some("ja")), "ja");
+        assert_eq!(guess_lang("東京の天気", None), "ja");
+        assert_eq!(guess_lang("東京 天気", Some("zh")), "zh");
+        assert_eq!(guess_lang("موسم", Some("ur")), "ur");
+        assert_eq!(guess_lang("मौसम", Some("mr")), "mr");
+        // Java's old codes for Indonesian and Hebrew
+        assert_eq!(guess_lang("resep nasi goreng", Some("in")), "id");
+        assert_eq!(guess_lang("python", Some("iw")), "he");
     }
 }

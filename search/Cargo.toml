@@ -21,6 +21,8 @@ default = ["net"]
 net = ["dep:wreq", "dep:wreq-util", "dep:tokio", "dep:encoding_rs", "dep:url"]
 
 [dependencies]
+# hex, civil-from-days and the PBKDF2 loop, shared with the agent and the site's testers (std-only, no deps)
+geode-common = { path = "../common" }
 # BoringSSL (Chrome's TLS) with a browser's ClientHello, HTTP/2 settings and header order
 wreq = { version = "0.16", optional = true, features = ["gzip", "brotli", "zstd", "deflate", "charset", "stream"] }
 wreq-util = { version = "0.2", optional = true, features = ["emulation"] }

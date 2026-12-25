@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! searx/engines/duckduckgo.py: DuckDuckGo's no-JavaScript page (html.duckduckgo.com/html), a POST of the search
 //! form. The region goes in the form (kl) and a cookie; the page's vqd token is kept for the query (a next page
-//! would need it). A captcha page suspends nothing (DuckDuckGo does not block the address).
+//! would need it). After a captcha it is left alone for two minutes (upstream: not at all).
 
 use super::Params;
 use crate::html::{attr, parse, sel, text, text_all};
-use crate::http::{EngineError, HttpRequest, HttpResponse, Method};
+use crate::http::{Browser, EngineError, HttpRequest, HttpResponse, Method};
 use crate::results::{Item, MainResult};
+use crate::settings::SUSPEND_DDG_CAPTCHA;
 
 const DDG_URL: &str = "https://html.duckduckgo.com/html/";
 
@@ -28,6 +29,7 @@ pub fn request(query: &str, p: &Params) -> Option<HttpRequest> {
     let region = p.row.str("ddg");
     let mut req = p.request(DDG_URL);
     req.method = Method::Post;
+    req.browser = Browser::Firefox; // (upstream 2d500cb6b)
     for (k, v) in [
         ("Sec-Fetch-Dest", "document"),
         ("Sec-Fetch-Mode", "navigate"),
@@ -52,10 +54,10 @@ pub fn form_query(req: &HttpRequest) -> String {
     req.form.iter().find(|f| f.0 == "q").map(|f| f.1.clone()).unwrap_or_default()
 }
 
-/// set_vqd's key: the query and the User-Agent the token was given to, hashed (EngineCache.secret_hash)
-pub fn vqd_key(query: &str, user_agent: &str) -> String {
+/// set_vqd's key: the query and the browser the token was given to, hashed (EngineCache.secret_hash)
+pub fn vqd_key(query: &str) -> String {
     use sha2::{Digest, Sha256};
-    crate::util::hex(&Sha256::digest(format!("{query}//{user_agent}").as_bytes())[..16])
+    crate::util::hex(&Sha256::digest(format!("{query}//firefox").as_bytes())[..16])
 }
 
 /// The results, the zero-click answer, and the page's vqd token.
@@ -66,13 +68,13 @@ pub fn response(resp: &HttpResponse) -> Result<(Vec<Item>, Option<String>), Engi
     }
     let doc = parse(&resp.text);
     if doc.select(&sel("form#challenge-form")).next().is_some() {
-        return Err(EngineError::captcha("CAPTCHA", Some(0)));
+        return Err(EngineError::captcha("CAPTCHA", Some(SUSPEND_DDG_CAPTCHA)));
     }
     let vqd = doc.select(&sel("input[name=\"vqd\"]")).next().and_then(|i| attr(i, "value"));
     for div in doc.select(&sel("div#links > div[class*=\"web-result\"]")) {
         let a: Vec<_> = div.select(&sel("h2 > a")).collect();
         let Some(href) = a.first().and_then(|a| attr(*a, "href")) else {
-            return Err(EngineError::Parse("IndexError: result without a link".into()));
+            continue;
         };
         let content = div.select(&sel("a[class*=\"result__snippet\"]")).next().map(text).unwrap_or_default();
         items.push(Item::Main(MainResult::new(href, text_all(a), content)));

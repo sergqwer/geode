@@ -66,22 +66,25 @@ pub fn row(tag: &str) -> Row {
     unreachable!("locales.json has \"all\"")
 }
 
-/// OnlineProcessor.get_params: the Accept-Language header for the search's locale. A tag Babel knows is in the
-/// table; for another valid one the same rule (language, language-territory) is applied.
+/// OnlineProcessor.get_params: the Accept-Language header for the search's locale, in the form Chrome sends it (upstream
+/// 8db8dcca1; before, "en,en-en;q=0.7,en;q=0.3", which no browser sends and Bing answered with junk). A language without a
+/// region gets the one its market has here ("uk-UA"; upstream writes "uk-UK").
 pub fn accept_language(tag: &str) -> String {
-    if let Some(v) = data().locales.get(tag)
-        && let Some(Some(al)) = v.first()
-    {
-        return al.clone();
-    }
+    let mut parts = tag.split('-');
+    let l = parts.next().unwrap_or("").to_lowercase();
     if tag == "all" || !crate::query::valid_language_code(tag) {
         return "en-US,en;q=0.9".into();
     }
-    let (l, t) = match tag.split_once('-') {
-        Some((l, t)) => (l.to_lowercase(), t.to_uppercase()),
-        None => (tag.to_lowercase(), tag.to_lowercase()),
-    };
-    format!("{l},{l}-{t};q=0.7,en;q=0.3")
+    let country = |s: &str| (s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic())).then(|| s.to_uppercase());
+    let t = parts
+        .last()
+        .and_then(country)
+        .or_else(|| {
+            let (bl, bc) = row(&l).str("bi").rsplit_once('-')?;
+            (bl.split('-').next() == Some(l.as_str())).then(|| country(bc)).flatten()
+        })
+        .unwrap_or_else(|| l.to_uppercase());
+    if l == "en" { format!("{l}-{t},{l};q=0.9") } else { format!("{l}-{t},{l};q=0.9,en;q=0.8") }
 }
 
 #[cfg(test)]
@@ -106,8 +109,11 @@ mod tests {
     #[test]
     fn accept_language_header() {
         assert_eq!(accept_language("all"), "en-US,en;q=0.9");
-        assert_eq!(accept_language("uk"), "uk,uk-uk;q=0.7,en;q=0.3");
-        assert_eq!(accept_language("de-AT"), "de,de-AT;q=0.7,en;q=0.3");
+        assert_eq!(accept_language("en"), "en-US,en;q=0.9");
+        assert_eq!(accept_language("en-GB"), "en-GB,en;q=0.9");
+        assert_eq!(accept_language("uk"), "uk-UA,uk;q=0.9,en;q=0.8");
+        assert_eq!(accept_language("ru"), "ru-RU,ru;q=0.9,en;q=0.8");
+        assert_eq!(accept_language("de-AT"), "de-AT,de;q=0.9,en;q=0.8");
     }
 
     #[test]

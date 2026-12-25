@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Python's urllib.parse as SearXNG uses it on result URLs: urlparse, geturl, urljoin and urlencode, with their
+//! Python's urllib.parse as SearXNG uses it on result URLs: urlparse, geturl and urlencode, with their
 //! exact rules (a result's identity across engines is built from these pieces), and the IDNA decoding of
 //! `xn--` host names (searx.result_types._base._normalize_url_fields).
 
@@ -36,10 +36,6 @@ const USES_NETLOC: &[&str] = &[
     "ws",
     "wss",
     "itms-services",
-];
-const USES_RELATIVE: &[&str] = &[
-    "", "ftp", "http", "gopher", "nntp", "imap", "wais", "file", "https", "shttp", "mms", "prospero", "rtsp", "rtsps",
-    "rtspu", "sftp", "svn", "svn+ssh", "ws", "wss",
 ];
 
 /// urllib.parse.ParseResult
@@ -161,7 +157,7 @@ pub fn normalize_result_url(url: &str) -> (String, Url) {
 pub fn idna_decode(host: &str) -> String {
     host.split('.')
         .map(|label| {
-            if label.len() > 4 && label[..4].eq_ignore_ascii_case("xn--") {
+            if label.len() > 4 && label.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("xn--")) {
                 punycode_decode(&label[4..]).unwrap_or_else(|| label.to_string())
             } else {
                 label.to_string()
@@ -222,72 +218,6 @@ fn punycode_decode(input: &str) -> Option<String> {
         i += 1;
     }
     Some(out.into_iter().collect())
-}
-
-/// urllib.parse.urljoin
-pub fn urljoin(base: &str, url: &str) -> String {
-    if base.is_empty() {
-        return url.to_string();
-    }
-    if url.is_empty() {
-        return base.to_string();
-    }
-    let b = urlparse(base);
-    let mut u = urlparse(url);
-    if u.scheme.is_empty() {
-        u.scheme = b.scheme.clone();
-    }
-    if u.scheme != b.scheme || !USES_RELATIVE.contains(&u.scheme.as_str()) {
-        return url.to_string();
-    }
-    if USES_NETLOC.contains(&u.scheme.as_str()) {
-        if !u.netloc.is_empty() {
-            return u.geturl();
-        }
-        u.netloc = b.netloc.clone();
-    }
-    if u.path.is_empty() && u.params.is_empty() {
-        u.path = b.path.clone();
-        u.params = b.params.clone();
-        if u.query.is_empty() {
-            u.query = b.query.clone();
-        }
-        return u.geturl();
-    }
-    let base_parts: Vec<&str> = b.path.split('/').collect();
-    let mut base_parts: Vec<String> = base_parts.iter().map(|s| s.to_string()).collect();
-    if base_parts.last().is_some_and(|s| !s.is_empty()) {
-        base_parts.pop();
-    }
-    let segments: Vec<String> = if u.path.starts_with('/') {
-        u.path.split('/').map(String::from).collect()
-    } else {
-        let mut s = base_parts;
-        s.extend(u.path.split('/').map(String::from));
-        // filter out elements that would cause redundant slashes on re-joining
-        let n = s.len();
-        let mut f: Vec<String> = Vec::new();
-        for (idx, seg) in s.into_iter().enumerate() {
-            if idx == 0 || idx == n - 1 || !seg.is_empty() {
-                f.push(seg);
-            }
-        }
-        f
-    };
-    let mut resolved: Vec<String> = Vec::new();
-    for seg in &segments {
-        if seg == ".." {
-            resolved.pop();
-        } else if seg != "." {
-            resolved.push(seg.clone());
-        }
-    }
-    if segments.last().is_some_and(|s| s == "." || s == "..") {
-        resolved.push(String::new());
-    }
-    let path = resolved.join("/");
-    u.path = if path.is_empty() { "/".into() } else { path };
-    u.geturl()
 }
 
 /// urllib.parse.quote_plus (safe "") of one value
@@ -386,14 +316,6 @@ mod tests {
         assert_eq!(idna_decode("xn--strung-xxa.de"), "störung.de");
         assert_eq!(normalize_result_url("https://xn--strung-xxa.de/a").0, "https://störung.de/a");
         assert_eq!(idna_decode("xn--80aswg.xn--p1ai"), "сайт.рф");
-    }
-
-    #[test]
-    fn join() {
-        assert_eq!(urljoin("https://example.com", "/path?a=1"), "https://example.com/path?a=1");
-        assert_eq!(urljoin("https://example.com/a/b", "c"), "https://example.com/a/c");
-        assert_eq!(urljoin("https://example.com/a/b", "../c"), "https://example.com/c");
-        assert_eq!(urljoin("https://example.com/a", "//other.org/x"), "https://other.org/x");
     }
 
     #[test]

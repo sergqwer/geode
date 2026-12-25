@@ -46,11 +46,11 @@ async fn captcha_token(ctx: &Ctx<'_>, name: &str, p: &Params) -> Result<String, 
     let p2 = params.clone();
     let solved = crate::util::on_thread(move || solve_altcha(&p2, 1000)).await;
     let (key, counter) = solved.ok_or_else(|| EngineError::Api("failed to solve CAPTCHA".into()))?;
-    let time = 100 + (crate::cache::unix_now() % 101);
+    let time = 100 + (crate::util::unix_now() % 101);
     let solution =
         serde_json::json!({"challenge": challenge, "solution": {"counter": counter, "derivedKey": key, "time": time}});
     let encoded = b64encode(solution.to_string().as_bytes());
-    let boundary = format!("geode{:016x}", crate::cache::unix_now().wrapping_mul(0x9E3779B97F4A7C15));
+    let boundary = format!("geode{:016x}", crate::util::unix_now().wrapping_mul(0x9E3779B97F4A7C15));
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"altcha\"\r\n\r\n{encoded}\r\n--{boundary}--\r\n"
     );
@@ -91,27 +91,11 @@ impl Hmac {
     }
 }
 
-/// hashlib.pbkdf2_hmac("sha256", ...)
+/// hashlib.pbkdf2_hmac("sha256", ...): the shared PBKDF2 loop (common/) over this crate's HMAC, which is the
+/// sha2 crate's SHA-256 (the ARMv8 SHA-2 instructions on the phone)
 pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32, dklen: usize) -> Vec<u8> {
     let h = Hmac::new(password);
-    let mut out = Vec::with_capacity(dklen);
-    let mut block = 1u32;
-    while out.len() < dklen {
-        let mut s = salt.to_vec();
-        s.extend_from_slice(&block.to_be_bytes());
-        let mut u = h.mac(&s);
-        let mut t = u;
-        for _ in 1..iterations {
-            u = h.mac(&u);
-            for (a, b) in t.iter_mut().zip(u.iter()) {
-                *a ^= b;
-            }
-        }
-        out.extend_from_slice(&t);
-        block += 1;
-    }
-    out.truncate(dklen);
-    out
+    geode_common::pbkdf2(salt, iterations, dklen, |m| h.mac(m))
 }
 
 /// searx.utils.solve_altcha: the counter whose derived key starts with the challenge's prefix
